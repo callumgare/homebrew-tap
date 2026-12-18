@@ -1,8 +1,8 @@
 class Wrappa < Formula
   desc "Build macOS apps from .wap files, written in Wrapp, a Dockerfile-like language"
   homepage "https://wrappa.cals.cafe"
-  url "https://github.com/callumgare/wrappa/releases/download/v0.1.0-rc.1/wrappa-0.1.0-rc.1-macos.zip"
-  sha256 "16f814f4e64e406aa4893d3d08bae9ee1ecbe5e523275869d9a04cb127c8c605"
+  url "https://github.com/callumgare/wrappa/releases/download/v0.1.0/wrappa-0.1.0-macos.zip"
+  sha256 "0dd19d110a23d0df6ea048de2c22591b3fe6c378933a8a92e91fbeeb3a65e17c"
   license "Apache-2.0"
 
   livecheck do
