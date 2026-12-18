@@ -1,0 +1,192 @@
+# A project's release sends its new version here and watches the run to its end:
+#
+#   gh workflow run bump.yml -R callumgare/homebrew-tap \
+#     -f name=wrappa -f version=0.2.0 -f url=… -f sha256=…
+#
+# The package's file is edited in place by `brew bump-formula-pr`/`brew bump-cask-pr`,
+# installed, tested and audited, then pushed to main. A new package is never added this
+# way: it's added by hand in a pull request. Actions are pinned to the SHAs `brew tap-new`
+# uses ($(brew --repository)/.github/workflows/tap-new-*.yml).
+name: bump
+run-name: bump ${{ inputs.name }} to ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: The formula or cask, e.g. wrappa
+        required: true
+        type: string
+      version:
+        description: The new version, MAJOR.MINOR.PATCH
+        required: true
+        type: string
+      url:
+        description: The download's URL, on https://github.com/callumgare/
+        required: true
+        type: string
+      sha256:
+        description: The download's SHA-256 checksum
+        required: true
+        type: string
+
+# One group a package, so a release of one project never cancels another's pending bump.
+concurrency:
+  group: bump-${{ inputs.name }}
+  cancel-in-progress: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash -xeuo pipefail {0}
+
+jobs:
+  bump:
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      NAME: ${{ inputs.name }}
+      VERSION: ${{ inputs.version }}
+      URL: ${{ inputs.url }}
+      SHA256: ${{ inputs.sha256 }}
+    steps:
+      # Each path segment of the URL starts with a letter, digit or underscore, so none
+      # can be `.` or `..` and lead off callumgare's repositories.
+      - name: Check the inputs
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          [[ $NAME =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+            || fail "name must be lowercase letters, digits and hyphens: $NAME"
+          [[ $VERSION =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            || fail "version must be MAJOR.MINOR.PATCH, with no pre-release: $VERSION"
+          [[ $URL =~ ^https://github\.com/callumgare(/[A-Za-z0-9_][A-Za-z0-9._+-]*)+$ ]] \
+            || fail "url must be a download from https://github.com/callumgare/: $URL"
+          [[ $SHA256 =~ ^[0-9a-f]{64}$ ]] \
+            || fail "sha256 must be 64 lowercase hex digits: $SHA256"
+
+      - name: Set up Homebrew
+        id: set-up-homebrew
+        uses: Homebrew/actions/setup-homebrew@9938643fc0d849caeb9950072e7d54294e160eb2 # 2026.12.14.1
+
+      - name: Find the package
+        id: package
+        env:
+          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
+        run: |
+          if [[ -f Formula/$NAME.rb ]]; then
+            kind=formula
+          elif [[ -f Casks/$NAME.rb ]]; then
+            kind=cask
+          else
+            echo "::error::$NAME isn't in this tap: a new package is added by hand, in a pull request"
+            exit 1
+          fi
+          echo "kind=$kind" >>"$GITHUB_OUTPUT"
+          echo "package=$TAP_NAME/$NAME" >>"$GITHUB_OUTPUT"
+
+      # Rerunning a release does nothing. A version older than the tap's, or the same
+      # version with another checksum, is refused: that's for a person to sort out.
+      - name: Compare with the tap's version
+        id: current
+        env:
+          KIND: ${{ steps.package.outputs.kind }}
+          PACKAGE: ${{ steps.package.outputs.package }}
+        run: |
+          if [[ $KIND == formula ]]; then
+            query='.formulae[0] | [.versions.stable, .urls.stable.checksum]'
+          else
+            query='.casks[0] | [.version, .sha256]'
+          fi
+          read -r current current_sha256 < <(brew info --json=v2 "--$KIND" "$PACKAGE" | jq -r "$query | @tsv")
+          echo "version=$current" >>"$GITHUB_OUTPUT"
+          if [[ $current == "$VERSION" ]]; then
+            if [[ $current_sha256 != "$SHA256" ]]; then
+              echo "::error::$PACKAGE is already $VERSION, with sha256 $current_sha256, not $SHA256"
+              exit 1
+            fi
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+            echo "$PACKAGE is already $VERSION with that sha256: nothing to do" >>"$GITHUB_STEP_SUMMARY"
+          elif brew ruby -e 'exit(Version.new(ARGV[0]) < Version.new(ARGV[1]) ? 0 : 1)' "$VERSION" "$current"; then
+            echo "::error::$PACKAGE is at $current, newer than $VERSION"
+            exit 1
+          fi
+
+      - name: Set up git
+        id: git_setup
+        if: steps.current.outputs.skip != 'true'
+        uses: Homebrew/actions/git-user-config@9938643fc0d849caeb9950072e7d54294e160eb2 # 2026.12.14.1
+
+      # This only writes the file and commits it: the checksum is checked when "Install,
+      # test and audit" downloads the URL, and a mismatch fails the run before the push.
+      # A formula is given --version only when its URL doesn't already say it, as
+      # `brew audit --strict` refuses a redundant `version`. A cask isn't given --url, which
+      # would replace a `url` that interpolates `#{version}`: "Check the bumped file"
+      # makes sure its URL came out as the one given.
+      - name: Bump
+        if: steps.current.outputs.skip != 'true'
+        env:
+          KIND: ${{ steps.package.outputs.kind }}
+          PACKAGE: ${{ steps.package.outputs.package }}
+          HOMEBREW_GIT_COMMITTER_NAME: ${{ steps.git_setup.outputs.name }}
+          HOMEBREW_GIT_COMMITTER_EMAIL: ${{ steps.git_setup.outputs.email }}
+        run: |
+          if [[ $KIND == formula ]]; then
+            if [[ $(brew ruby -e 'puts Version.parse(ARGV[0])' "$URL") == "$VERSION" ]]; then
+              brew bump-formula-pr --write-only --commit --no-audit \
+                --url="$URL" --sha256="$SHA256" "$PACKAGE"
+            else
+              brew bump-formula-pr --write-only --commit --no-audit \
+                --version="$VERSION" --url="$URL" --sha256="$SHA256" "$PACKAGE"
+            fi
+          else
+            brew bump-cask-pr --write-only --commit --no-audit \
+              --version="$VERSION" --sha256="$SHA256" "$PACKAGE"
+          fi
+
+      - name: Check the bumped file
+        if: steps.current.outputs.skip != 'true'
+        env:
+          KIND: ${{ steps.package.outputs.kind }}
+          PACKAGE: ${{ steps.package.outputs.package }}
+        run: |
+          if [[ $KIND == formula ]]; then
+            query='.formulae[0] | [.versions.stable, .urls.stable.url, .urls.stable.checksum]'
+          else
+            query='.casks[0] | [.version, .url, .sha256]'
+          fi
+          read -r version url sha256 < <(brew info --json=v2 "--$KIND" "$PACKAGE" | jq -r "$query | @tsv")
+          if [[ $version != "$VERSION" || $url != "$URL" || $sha256 != "$SHA256" ]]; then
+            echo "::error::$PACKAGE came out as $version, $url, $sha256"
+            exit 1
+          fi
+
+      - name: Install, test and audit
+        if: steps.current.outputs.skip != 'true'
+        env:
+          KIND: ${{ steps.package.outputs.kind }}
+          PACKAGE: ${{ steps.package.outputs.package }}
+        run: .github/scripts/test-package "$KIND" "$PACKAGE"
+
+      # Rebases and retries if another package's bump landed first.
+      - name: Push
+        if: steps.current.outputs.skip != 'true'
+        uses: Homebrew/actions/git-try-push@9938643fc0d849caeb9950072e7d54294e160eb2 # 2026.12.14.1
+        with:
+          token: ${{ github.token }}
+          branch: main
+
+      - name: Summary
+        if: steps.current.outputs.skip != 'true'
+        env:
+          PACKAGE: ${{ steps.package.outputs.package }}
+          OLD_VERSION: ${{ steps.current.outputs.version }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          echo "$PACKAGE: $OLD_VERSION → $VERSION in [${commit:0:7}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$commit)" \
+            >>"$GITHUB_STEP_SUMMARY"
