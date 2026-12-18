@@ -1,0 +1,84 @@
+# Based on what `brew tap-new` generates ($(brew --repository)/.github/workflows/tap-new-tests.yml):
+# its tap syntax step is kept. Its bottle-building `--only-formulae` step is not: this tap's
+# formulae install prebuilt binaries, so each formula or cask the push or pull request
+# changed is installed, tested and audited by .github/scripts/test-package instead.
+name: tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash -xeuo pipefail {0}
+
+jobs:
+  tests:
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Set up Homebrew
+        id: set-up-homebrew
+        uses: Homebrew/actions/setup-homebrew@9938643fc0d849caeb9950072e7d54294e160eb2 # 2026.12.14.1
+
+      - name: Cache Homebrew Bundler RubyGems
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.set-up-homebrew.outputs.gems-path }}
+          key: ${{ runner.os }}-rubygems-${{ steps.set-up-homebrew.outputs.gems-hash }}
+          restore-keys: ${{ runner.os }}-rubygems-
+
+      - name: Check the tap's syntax
+        run: brew test-bot --only-tap-syntax
+
+      # A pull request's checkout is its merge commit, whose first parent is the base
+      # branch. A push compares with the commit before it, unless that's unknown (a new
+      # branch, a force push). A change to .github/ tests every package.
+      - name: Find the packages to test
+        id: packages
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ $EVENT_NAME == pull_request ]]; then
+            base=HEAD^1
+          else
+            base=$BEFORE
+          fi
+          if [[ -n $base ]] && git cat-file -e "$base^{commit}" 2>/dev/null \
+              && ! git diff --quiet "$base" HEAD -- .github; then
+            base=""
+          fi
+          if [[ -n $base ]] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git diff --name-only --diff-filter=d "$base" HEAD -- 'Formula/*.rb' 'Casks/*.rb' >packages.txt
+          else
+            git ls-files -- 'Formula/*.rb' 'Casks/*.rb' >packages.txt
+          fi
+          {
+            echo "list<<EOF"
+            cat packages.txt
+            echo "EOF"
+          } >>"$GITHUB_OUTPUT"
+          rm packages.txt
+
+      - name: Install, test and audit them
+        if: steps.packages.outputs.list != ''
+        env:
+          PACKAGES: ${{ steps.packages.outputs.list }}
+          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
+        run: |
+          while IFS= read -r path; do
+            [[ -n $path ]] || continue
+            name=$(basename "$path" .rb)
+            case $path in
+              Formula/*) kind=formula ;;
+              Casks/*) kind=cask ;;
+            esac
+            .github/scripts/test-package "$kind" "$TAP_NAME/$name"
+          done <<<"$PACKAGES"

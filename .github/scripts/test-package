@@ -1,0 +1,44 @@
+#!/bin/bash
+# Installs a formula or cask from this tap, tests and audits it, checks that what a
+# formula installed is still validly signed, then uninstalls it. tests.yml and bump.yml
+# both run it.
+#
+#   .github/scripts/test-package formula|cask <user>/<tap>/<name>
+set -euo pipefail
+
+if [[ $# -ne 2 || ! $1 =~ ^(formula|cask)$ ]]; then
+  echo "usage: $0 formula|cask <user>/<tap>/<name>" >&2
+  exit 2
+fi
+kind=$1
+package=$2
+
+# Every signed Mach-O file and bundle a formula installed still verifies: installing
+# can rewrite a binary (install names, relocation), which would break its signature.
+# An unsigned file is left alone.
+check_signatures() {
+  local prefix path checked=0
+  prefix=$(brew --prefix --installed "$package")
+  while IFS= read -r -d '' path; do
+    [[ -d $path || $(file --brief "$path") == Mach-O* ]] || continue
+    codesign --display "$path" 2>/dev/null || continue
+    codesign --verify --strict --verbose=2 "$path"
+    checked=$((checked + 1))
+  done < <(find -L "$prefix" \( -type f -o -type d \( -name '*.app' -o -name '*.bundle' -o -name '*.framework' \) \) -print0)
+  echo "$package: $checked signed files and bundles verified"
+}
+
+case $kind in
+formula)
+  trap 'if brew list --formula "$package" &>/dev/null; then brew uninstall --formula "$package"; fi' EXIT
+  brew install --formula "$package"
+  brew test "$package"
+  brew audit --formula --strict --online "$package"
+  check_signatures
+  ;;
+cask)
+  trap 'if brew list --cask "$package" &>/dev/null; then brew uninstall --cask "$package"; fi' EXIT
+  brew install --cask "$package"
+  brew audit --cask --strict --online "$package"
+  ;;
+esac
