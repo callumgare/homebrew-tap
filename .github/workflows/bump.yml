@@ -72,7 +72,7 @@ jobs:
 
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@9938643fc0d849caeb9950072e7d54294e160eb2 # 2026.12.14.1
+        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
 
       - name: Find the package
         id: package
@@ -120,7 +120,7 @@ jobs:
       - name: Set up git
         id: git_setup
         if: steps.current.outputs.skip != 'true'
-        uses: Homebrew/actions/git-user-config@9938643fc0d849caeb9950072e7d54294e160eb2 # 2026.12.14.1
+        uses: Homebrew/actions/git-user-config@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
 
       # This only writes the file and commits it: the checksum is checked when "Install,
       # test and audit" downloads the URL, and a mismatch fails the run before the push.
@@ -176,7 +176,7 @@ jobs:
       # Rebases and retries if another package's bump landed first.
       - name: Push
         if: steps.current.outputs.skip != 'true'
-        uses: Homebrew/actions/git-try-push@9938643fc0d849caeb9950072e7d54294e160eb2 # 2026.12.14.1
+        uses: Homebrew/actions/git-try-push@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
         with:
           token: ${{ github.token }}
           branch: main
